@@ -1,8 +1,8 @@
 use bevy::prelude::*;
 
 use crate::{
+    move_animation::moving::{Animations, create_default},
     utilities::time::LifeTimer,
-    move_animation::moving::{create_default, Animations},
 };
 
 pub enum BoneLengthAnim {
@@ -12,8 +12,9 @@ pub enum BoneLengthAnim {
 
 impl Animations<BoneLengthAnim> {
     pub fn move_len(mut self, to: f32, ease: EaseFunction) -> Self {
-        self.0
-            .push(create_default(BoneLengthAnim::MoveLenAnim(ease, None, to, 0.0)));
+        self.0.push(create_default(BoneLengthAnim::MoveLenAnim(
+            ease, None, to, 0.0,
+        )));
         self
     }
 
@@ -57,6 +58,8 @@ pub fn animation_bone_length(
                 }
             }
         }
-        animations.0.retain(|(_, delay, duration, _, _)| *delay + *duration > timer.0);
+        animations
+            .0
+            .retain(|(_, delay, duration, _, _)| *delay + *duration > timer.0);
     }
 }

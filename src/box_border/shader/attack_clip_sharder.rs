@@ -8,7 +8,7 @@ use bevy::{
     sprite_render::Material2d,
 };
 
-const ATTACK_CLIP_SHARDER: &str = "shader/attack_clip.wgsl";
+const ATTACK_CLIP_SHARDER: &str = "shader/attack_clip.wesl";
 
 #[derive(Asset, TypePath, Clone, Debug, AsBindGroup)]
 pub struct AttackClipSharder {

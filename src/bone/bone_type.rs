@@ -23,7 +23,7 @@ pub fn init_bone_style_mesh_handle(mut cmds: Commands, mut mesh: ResMut<Assets<M
 pub fn on_add_attach_bone_style(
     mut cmds: Commands,
     asset_server: AssetServer,
-    trigger: On<Add, BoneStyle>,
+    trigger: On<Add<BoneStyle>>,
     query: Query<&BoneStyle, With<Bone>>,
     mesh_handle: Res<BoneStyleMeshHandle>,
 ) {

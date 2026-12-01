@@ -10,3 +10,4 @@ pub const BOX_LINE_LAYER: RenderLayers = RenderLayers::layer(2);
 pub const INBOX_ATTACK_LAYER: RenderLayers = RenderLayers::layer(3);
 pub const FPS_LAYER: RenderLayers = RenderLayers::layer(63);
 pub const SOUL_LAYER: RenderLayers = RenderLayers::layer(4);
+pub const ATTACK_OUTPUT_LAYER: RenderLayers = RenderLayers::layer(5);

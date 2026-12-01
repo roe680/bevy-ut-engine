@@ -1,9 +1,15 @@
 mod color_scheme;
 mod fullscreen_shader;
 mod soul;
+use bevy::camera::{Hdr, RenderTarget, ScalingMode, Viewport};
+use bevy::image::ImageSampler;
+use bevy::render::render_resource::{
+    Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
+};
+use bevy::window::PresentMode::AutoVsync;
 use bevy::window::WindowResolution;
-use bevy::{prelude::*, render::storage::ShaderBuffer};
-use bevy_framepace::{FramepacePlugin, FramepaceSettings, Limiter};
+use bevy::window::WindowResized;
+use bevy::prelude::*;
 use bevy_vector_shapes::prelude::*;
 use std::f32::consts::PI;
 
@@ -17,25 +23,36 @@ use crate::{
         // box_moving::BoxMoving,
         box_struct::{BoxType, BoxZIndex},
         boxs::rect::RectBox,
-        shader::attack_clip_sharder::AttackClipSharder,
-        update_triangle::TrianglesBufferHandle,
+        color_scheme::box_color_scheme::BoxColorScheme,
+        shader::{
+            attack_clip_raycast_shader::AttackClipRaycastShader,
+            box_fill_raycast_shader::BoxFillRaycastShader,
+        },
+        update_edges::{AttackClipOutput, BoxFillOutput, EdgesBufferHandle},
     },
     fullscreen_shader::effect::{FullscreenEffect, FullscreenEffectPlugin},
+    move_animation::moving::Animations,
+    plugin::UTEnginePlugin,
     utilities::{
         attack::attack_type::AttackType,
+        render_layers::{
+            BOX_LAYER, BOX_LINE_LAYER, FPS_LAYER, INBOX_ATTACK_LAYER,
+        },
         spawn::spawn_vecs,
-        render_layers::{BOX_LAYER, BOX_LINE_LAYER, FPS_LAYER, INBOX_ATTACK_LAYER},
         spawn_camera::spawn_camera,
         time::{LiveDuration, SpawnDelay},
     },
-    move_animation::moving::Animations,
-    plugin::UTEnginePlugin,
 };
 mod bone;
 mod box_border;
-mod utilities;
 mod move_animation;
 mod plugin;
+mod utilities;
+
+/// 攻撃画像 RTT の固定解像度 (ドット絵風に拡大表示する基準)
+const ATTACK_RTT_WIDTH: f32 = 640.0;
+const ATTACK_RTT_HEIGHT: f32 = 480.0;
+
 fn main() {
     App::new()
         .add_plugins((
@@ -45,6 +62,7 @@ fn main() {
                         name: Some("BoxBorder".to_string()),
                         title: "Box Border Example".to_string(),
                         resolution: WindowResolution::new(640, 480).with_scale_factor_override(1.0),
+                        present_mode: AutoVsync,
                         ..default()
                     }),
                     ..default()
@@ -52,59 +70,183 @@ fn main() {
                 .set(ImagePlugin::default_nearest()),
             FullscreenEffectPlugin,
         ))
-        .add_plugins(FramepacePlugin)
-        .insert_resource(FramepaceSettings::default().with_limiter(Limiter::from_framerate(60.0)))
+        // .add_plugins(crate::utilities::frame_limit::FrameLimitPlugin::new(60.0))
         .add_plugins(Shape2dPlugin::default())
         .add_plugins(UTEnginePlugin)
         .add_systems(Startup, (camera_setup, test))
+        .add_systems(Update, update_letterbox_viewports)
         .add_systems(Startup, crate::utilities::fps_score_write::setup_fps)
         .add_systems(Update, crate::utilities::fps_score_write::update_fps)
         .run();
 }
-fn camera_setup(mut cmds: Commands) {
+fn camera_setup(
+    mut cmds: Commands,
+    mut assets_image: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut raycast_materials: ResMut<Assets<AttackClipRaycastShader>>,
+    mut fill_materials: ResMut<Assets<BoxFillRaycastShader>>,
+    edges_handle: Res<EdgesBufferHandle>,
+    color_scheme: Res<BoxColorScheme>,
+) {
+    let size = Extent3d {
+        width: ATTACK_RTT_WIDTH as u32,
+        height: ATTACK_RTT_HEIGHT as u32,
+        depth_or_array_layers: 1,
+    };
+    let mut image = Image {
+        texture_descriptor: TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8UnormSrgb,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST
+                | TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[TextureFormat::Rgba8UnormSrgb],
+
+        },
+        ..default()
+    };
+    image.resize(size);
+    image.sampler = ImageSampler::nearest();
+    let image_handle = assets_image.add(image);
+    // 480px 高さの仮想画面 (FixedVertical) と 640x480 の RTT が 1:1 で対応する
+    let clip_mesh = meshes.add(Rectangle::new(ATTACK_RTT_WIDTH, ATTACK_RTT_HEIGHT));
+    let fill_mesh = meshes.add(Rectangle::new(ATTACK_RTT_WIDTH, ATTACK_RTT_HEIGHT));
     cmds.spawn(spawn_camera(1, BOX_LAYER));
-    cmds.spawn(spawn_camera(2, INBOX_ATTACK_LAYER));
+    cmds.spawn((
+        Camera2d,
+        Camera {
+            // 最終合成 quad (order 2) より先にレンダリングして、
+            // 同一フレームの攻撃画像をサンプルできるようにする
+            order: 0,
+            clear_color: ClearColorConfig::Custom(Color::srgba(0.0, 0.0, 0.0, 0.0)),
+            ..default()
+        },
+        RenderTarget::Image(image_handle.clone().into()),
+        INBOX_ATTACK_LAYER,
+        Transform::default(),
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::FixedVertical {
+                viewport_height: ATTACK_RTT_HEIGHT,
+            },
+            ..OrthographicProjection::default_2d()
+        }),
+        Msaa::Off,
+    ));
+    cmds.spawn((
+        Camera2d,
+        Camera {
+            order: 2,
+            clear_color: ClearColorConfig::None,
+            ..default()
+        },
+        Hdr,
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::FixedVertical {
+                viewport_height: ATTACK_RTT_HEIGHT,
+            },
+            ..OrthographicProjection::default_2d()
+        }),
+        Msaa::Off,
+    ));
+    let output_material = raycast_materials.add(AttackClipRaycastShader::new(
+        image_handle,
+        edges_handle.0.clone(),
+    ));
+    // 旧システム (三角形分割クリップ) の quad / マテリアル生成は
+    // update_triangle.rs / attack_clip_sharder.rs (ビルド対象外) と git 履歴を参照。
+    cmds.spawn((
+        Mesh2d(clip_mesh),
+        MeshMaterial2d(output_material),
+        AttackClipOutput,
+    ));
+
+    // BOX の塗り。BOX_LAYER の最背面 (z = -999) に敷く。
+    let fill_material = fill_materials.add(BoxFillRaycastShader::new(
+        edges_handle.0.clone(),
+        color_scheme.fill_color.to_linear().to_vec4(),
+    ));
+    cmds.spawn((
+        Mesh2d(fill_mesh),
+        MeshMaterial2d(fill_material),
+        BoxFillOutput,
+        BOX_LAYER,
+        Transform::from_xyz(0.0, 0.0, -999.0),
+    ));
     cmds.spawn(spawn_camera(3, BOX_LINE_LAYER));
     cmds.spawn(spawn_camera(4, SOUL_LAYER));
-    // cmds.spawn((spawn_camera(60, FPS_LAYER), FullscreenEffect::new(0.0)));
+    cmds.spawn((spawn_camera(60, FPS_LAYER), FullscreenEffect::new(0.0)));
 }
+
+/// 640x480 (4:3) をウィンドウに一様フィットさせ、余白をレターボックスバーにする。
+/// 全ウィンドウカメラのビューポートを中央の 4:3 矩形に制限する。
+fn update_letterbox_viewports(
+    mut resize_reader: MessageReader<WindowResized>,
+    mut cameras: Query<(&mut Camera, &RenderTarget)>,
+) {
+    for event in resize_reader.read() {
+        let width = event.width.round().max(1.0);
+        let height = event.height.round().max(1.0);
+        let scale = (width / ATTACK_RTT_WIDTH).min(height / ATTACK_RTT_HEIGHT);
+        let viewport_size = UVec2::new(
+            (ATTACK_RTT_WIDTH * scale).round().max(1.0) as u32,
+            (ATTACK_RTT_HEIGHT * scale).round().max(1.0) as u32,
+        );
+        let position = UVec2::new(
+            (width as u32).saturating_sub(viewport_size.x) / 2,
+            (height as u32).saturating_sub(viewport_size.y) / 2,
+        );
+
+        for (mut camera, target) in &mut cameras {
+            // RTT 用の画像カメラは画像全体にレンダリングする
+            if matches!(target, RenderTarget::Image(_)) {
+                continue;
+            }
+            camera.viewport = Some(Viewport {
+                physical_position: position,
+                physical_size: viewport_size,
+                ..default()
+            });
+        }
+    }
+}
+
 //AssetServerはファイル、AssetsはRustコードとかのやつ
 fn test(
     mut cmds: Commands,
     assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut attack_shader: ResMut<Assets<AttackClipSharder>>,
     mut color_materials: ResMut<Assets<ColorMaterial>>,
-    mut buffers: ResMut<Assets<ShaderBuffer>>, //GPUに送られる、データたち(配列系は特にここに入れられる(ちなみに全部詰まってるから鍵(handle)が必要))
-    triangles_handle: Res<TrianglesBufferHandle>,
 ) {
     let test2 = color_materials.add(ColorMaterial {
         color: Color::WHITE,
         ..default()
     });
-    //仕組み解説
-    // // まぁつまり、形にシェーダー貼り付けて描画する。
-    // let test_mesh = meshes.add(Rectangle::new(80., 80.)); //描画するためのmeshを作る。今回は四角形。かみげーやね
-    // // この、spawn_batchは、イテレータにできるものを効率的にスポーンするためのもの。今回は、spawn_vecsという、fromとtoを作って、回数と増え幅を指定し、deltaからcomponentを返すやつ。
-    // cmds.spawn_batch(spawn_vecs(0., 360. / 360., 360, |delta| {
-    //     (
-    //         Mesh2d(test_mesh.clone()), //同じものを使えば効率的なので、ちなみにこれはハンドルをクローンしている
-    //         INBOX_ATTACK_LAYER,        //枠の内側に収まるように描画するためのレイヤー
-    //         MeshMaterial2d(attack_shader.add(AttackClipSharder::new(
-    //             assets.load("test/test4.png"), //シェーダーに送る画像、Meshにこの画像が貼り付けられる。
-    //             &mut buffers,                  //インデックスバッファ作成用
-    //             triangles_handle.0.clone(),    //共有三角形バッファのハンドル
-    //         ))),
-    //         Transform {
-    //             translation: Vec3::new(
-    //                 delta.to_radians().sin() * 100.,
-    //                 delta.to_radians().cos() * 100.,
-    //                 delta,
-    //             ),
-    //             ..default()
-    //         },
-    //     )
-    // }));
+    // 仕組み解説
+    // まぁつまり、形にシェーダー貼り付けて描画する。
+    let test_mesh = meshes.add(Rectangle::new(80., 80.)); //描画するためのmeshを作る。今回は四角形。かみげーやね
+    // この、spawn_batchは、イテレータにできるものを効率的にスポーンするためのもの。今回は、spawn_vecsという、fromとtoを作って、回数と増え幅を指定し、deltaからcomponentを返すやつ。
+    cmds.spawn_batch(spawn_vecs(0., 360. / 1080., 1080, |delta| {
+        (
+            Mesh2d(test_mesh.clone()), //同じものを使えば効率的なので、ちなみにこれはハンドルをクローンしている
+            INBOX_ATTACK_LAYER,        //枠の内側に収まるように描画するためのレイヤー
+            MeshMaterial2d(color_materials.add(ColorMaterial {
+                texture: Some(assets.load("test/test4.png")),
+                ..default()
+            })),
+            Transform {
+                translation: Vec3::new(
+                    delta.to_radians().sin() * 100.,
+                    delta.to_radians().cos() * 100.,
+                    delta,
+                ),
+                ..default()
+            },
+        )
+    }));
     //BoxZIndexは順番です。小さい方からUnionやDifferenceされます
     cmds.spawn((
         RectBox::new(-50., -50., 100., 100.).add_translation(40., 30.),

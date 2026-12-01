@@ -1,18 +1,35 @@
+//! 旧システム (三角形分割クリップ) 用。現在はビルド対象外 (mod.rs でコメントアウト)。
+//! 復活させる場合は mod.rs の宣言を戻し、box_plugin / box_draw / main.rs の配線も参照すること。
 use crate::{
-    box_border::{make_synthsis::BoxSynthesis, shader::attack_clip_sharder::AttackClipSharder},
-    utilities::spatial_partition::{
-        OptimizedQuadTree, calculate_global_bounds, collect_triangle_indices_for_points,
-    },
+    box_border::{make_synthsis::BoxSynthesis, shader::attack_clip_sharder::AttackClipShader},
 };
 use bevy::render::extract_resource::ExtractResource;
+use bevy::render::RenderApp;
 use bevy::{prelude::*, render::storage::ShaderBuffer};
-use bevy_mesh::VertexAttributeValues;
 use i_triangle::float::triangulatable::Triangulatable;
+
+pub(crate) fn set_shader_buffer<T: bytemuck::NoUninit + bytemuck::Zeroable>(
+    buffers: &mut Assets<ShaderBuffer>,
+    handle: &Handle<ShaderBuffer>,
+    data: &[T],
+) {
+    if let Some(mut buffer) = buffers.get_mut(handle) {
+        buffer.clear();
+        // 空データはゼロサイズ binding となり wgpu のバリデーションエラーになるため、
+        // ダミー要素を 1 つだけ書いておく (シェーダは len=0 で参照しない)。
+        if data.is_empty() {
+            buffer.extend_from_slice(&[T::zeroed()]);
+        } else {
+            buffer.extend_from_slice(data);
+        }
+    }
+}
 
 /// CPU 側に保持する三角形キャッシュ。
 /// 描画側 (`box_drawer`) はこの Resource を参照して描画する。
 /// RenderApp の ExtractResourcePlugin によりレンダーワールドにコピーされる。
 #[derive(Resource, Debug, Clone, Default, ExtractResource)]
+#[extract_app(RenderApp)]
 pub struct BoxTriangle(pub Vec<[[f32; 2]; 3]>);
 
 /// 全 AttackClipSharder で共有する三角形バッファの Handle。
@@ -20,39 +37,37 @@ pub struct BoxTriangle(pub Vec<[[f32; 2]; 3]>);
 #[derive(Resource)]
 pub struct TrianglesBufferHandle(pub Handle<ShaderBuffer>);
 
+/// The material that clips the completed attack render target.
+#[derive(Component)]    
+pub struct AttackClipOutput;
+
 /// 三角形データを生成し、
 /// - `BoxTriangle` (CPU キャッシュ) を更新
 /// - `TrianglesBufferHandle` 経由で GPU の三角形バッファを更新
 /// - 各 `AttackClipSharder` のインデックスバッファを更新
 pub fn update_triangle(
     shapes: Res<BoxSynthesis>,
-    mut box_triangle: ResMut<BoxTriangle>,
-    mut materials: ResMut<Assets<AttackClipSharder>>,
+    mut box_triangle: ResMut<BoxTriangle>,  
+    mut materials: ResMut<Assets<AttackClipShader>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     tri_handle: Res<TrianglesBufferHandle>,
-    meshes: Res<Assets<Mesh>>,
-    clip_entitys: Query<(
-        &Mesh2d,
-        &MeshMaterial2d<AttackClipSharder>,
-        &GlobalTransform,
-    )>,
+    output: Query<&MeshMaterial2d<AttackClipShader>, With<AttackClipOutput>>,
 ) {
-    // 形状がなければ全クリア
-    if shapes.is_empty() {
-        box_triangle.0.clear();
-        buffers
-            .get_mut(&tri_handle.0)
-            .unwrap()
-            .set_data(Vec::<[[f32; 2]; 3]>::new());
-
-        for (_, material_handle, _) in clip_entitys.iter() {
+    let clear_output = |materials: &mut Assets<AttackClipShader>,
+                        buffers: &mut Assets<ShaderBuffer>| {
+        for material_handle in output.iter() {
             if let Some(mut material) = materials.get_mut(&material_handle.0) {
-                if let Some(mut idx_buf) = buffers.get_mut(material.get_indices_handle()) {
-                    idx_buf.set_data(Vec::<u32>::new());
-                }
+                set_shader_buffer(buffers, material.get_indices_handle(), &[] as &[u32]);
                 material.set_len(0);
             }
         }
+    };
+
+    // 形状がなければ全クリア
+    if shapes.is_empty() {
+        box_triangle.0.clear();
+        set_shader_buffer::<[[f32; 2]; 3]>(&mut buffers, &tri_handle.0, &[]);
+        clear_output(&mut materials, &mut buffers);
         return;
     }
 
@@ -60,19 +75,8 @@ pub fn update_triangle(
     let triangulation = shapes.triangulate().to_triangulation::<usize>();
     if triangulation.indices.is_empty() {
         box_triangle.0.clear();
-        buffers
-            .get_mut(&tri_handle.0)
-            .unwrap()
-            .set_data(Vec::<[[f32; 2]; 3]>::new());
-
-        for (_, material_handle, _) in clip_entitys.iter() {
-            if let Some(mut material) = materials.get_mut(&material_handle.0) {
-                if let Some(mut idx_buf) = buffers.get_mut(material.get_indices_handle()) {
-                    idx_buf.set_data(Vec::<u32>::new());
-                }
-                material.set_len(0);
-            }
-        }
+        set_shader_buffer::<[[f32; 2]; 3]>(&mut buffers, &tri_handle.0, &[]);
+        clear_output(&mut materials, &mut buffers);
         return;
     }
 
@@ -90,50 +94,16 @@ pub fn update_triangle(
     // CPU キャッシュ更新（描画側が参照）
     box_triangle.0 = triangles;
 
-    // GPU 三角形バッファ更新（set_data は値を取るので clone）
-    buffers
-        .get_mut(&tri_handle.0)
-        .unwrap()
-        .set_data(box_triangle.0.clone());
+    // GPU 三角形バッファ更新
+    set_shader_buffer(&mut buffers, &tri_handle.0, &box_triangle.0);
 
-    // クリップ対象がなければここまで
-    if clip_entitys.is_empty() {
-        return;
-    }
-
-    // 空間分割で候補三角形を高速抽出
-    let global_bounds = calculate_global_bounds(&box_triangle.0);
-    let quadtree = OptimizedQuadTree::new(global_bounds, &box_triangle.0);
-
-    let mut world_pts: Vec<[f32; 3]> = Vec::new();
-
-    for (mesh_handle, material_handle, transform) in clip_entitys.iter() {
-        let Some(mesh) = meshes.get(&mesh_handle.0) else {
-            continue;
-        };
-        let Some(VertexAttributeValues::Float32x3(points)) =
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            continue;
-        };
-
-        world_pts.clear();
-        world_pts.reserve(points.len());
-
-        // ローカル座標 -> ワールド座標
-        for p in points {
-            let w = transform.transform_point(Vec3::new(p[0], p[1], 0.0));
-            world_pts.push([w.x, w.y, 0.0]);
-        }
-
-        let indices_usize = collect_triangle_indices_for_points(&world_pts, &quadtree);
-        let indices_u32: Vec<u32> = indices_usize.into_iter().map(|i| i as u32).collect();
-
+    // The output quad covers the whole render target, so every generated
+    // triangle is a candidate for the final image clip.
+    let indices: Vec<u32> = (0..box_triangle.0.len() as u32).collect();
+    for material_handle in output.iter() {
         if let Some(mut material) = materials.get_mut(&material_handle.0) {
-            material.set_len(indices_u32.len() as u32);
-            if let Some(mut idx_buf) = buffers.get_mut(material.get_indices_handle()) {
-                idx_buf.set_data(indices_u32);
-            }
+            material.set_len(indices.len() as u32);
+            set_shader_buffer(&mut buffers, material.get_indices_handle(), &indices);
         }
     }
 }

@@ -1,6 +1,7 @@
 use bevy::core_pipeline::fullscreen_material::{FullscreenMaterial, FullscreenMaterialPlugin};
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_resource::ShaderType;
+use bevy::render::RenderApp;
 use bevy::shader::ShaderRef;
 use bevy::prelude::*;
 use bevy::core_pipeline::Core2d;
@@ -65,6 +66,7 @@ fn toggle_effect(
 }
 
 #[derive(Component, ExtractComponent, Clone, Copy, ShaderType, Default)]
+#[extract_app(RenderApp)]
 pub struct FullscreenEffect {
     pub intensity: f32,
     // WebGL2 structs must be 16 byte aligned.
@@ -87,7 +89,7 @@ impl FullscreenEffect {
 
 impl FullscreenMaterial for FullscreenEffect {
     fn fragment_shader() -> ShaderRef {
-        "shader/rgb.wgsl".into()
+        "shader/rgb.wesl".into()
     }
 
     // The `FullscreenMaterial` uses 3d schedules by default.

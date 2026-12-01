@@ -1,6 +1,7 @@
 pub mod attack;
 pub mod enemy_turn_reset;
 pub mod fps_score_write;
+pub mod frame_limit;
 pub mod geometry;
 pub mod spawn;
 pub mod render_layers;

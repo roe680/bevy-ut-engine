@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use bevy_vector_shapes::{prelude::ShapePainter, shapes::DiscPainter};
-use i_overlay::mesh::{
+use i_overlay::mesh::float::{
     outline::offset::OutlineOffset,
     style::{LineJoin, OutlineStyle},
 };

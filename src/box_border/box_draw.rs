@@ -1,35 +1,22 @@
 use crate::{
     box_border::{
-        box_struct::{BoxType, BoxZIndex, UTBox},
-        color_scheme::box_color_scheme::BoxColorScheme,
-        make_synthsis::BoxSynthesis,
-        update_triangle::BoxTriangle,
+        color_scheme::box_color_scheme::BoxColorScheme, make_synthsis::BoxSynthesis,
     },
-    utilities::render_layers::{BOX_LAYER, BOX_LINE_LAYER, INBOX_ATTACK_LAYER},
+    utilities::render_layers::BOX_LINE_LAYER,
 };
-use bevy::{color::palettes::css::BLACK, prelude::*};
+use bevy::prelude::*;
 use bevy_vector_shapes::prelude::*;
 
 /// `box_draw`:
-/// - 三角形データの生成やバッファ更新は `update_triangle` 側で実行
-/// - ここでは `BoxTriangle` リソースを参照して描画のみを担当
+/// - 塗りは `box_fill_raycast` quad が担当 (update_edges 参照)
+/// - ここでは輪郭線のみを描画する
 pub fn box_draw(
     mut painter: ShapePainter,
-    triangles: Res<BoxTriangle>,
     shapes: Res<BoxSynthesis>,
     color_scheme: Res<BoxColorScheme>,
 ) {
-    // 三角形塗り描画
-    painter.reset();
-    painter.render_layers = Some(BOX_LAYER);
-    painter.set_color(color_scheme.fill_color);
-
-    for tri in triangles.0.iter() {
-        let v_a = Vec2::new(tri[0][0], tri[0][1]);
-        let v_b = Vec2::new(tri[1][0], tri[1][1]);
-        let v_c = Vec2::new(tri[2][0], tri[2][1]);
-        painter.triangle(v_a, v_b, v_c);
-    }
+    // 旧: BoxTriangle を使った三角形塗り描画 (update_triangle.rs 参照、現在はビルド対象外)
+    // 塗りは box_fill_raycast quad が担当する。
 
     // アウトライン描画（既存仕様維持）
     painter.reset();
